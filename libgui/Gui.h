@@ -52,6 +52,7 @@ private:
 	Gui();
 	~Gui();
 	FrameList frameList;
+	bool firstDraw;
 	char fade;
 	//Temporary
 	u16* FBtex ;

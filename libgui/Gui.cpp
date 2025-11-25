@@ -43,7 +43,7 @@ extern u32 running; //PS3 libgui-demo variable
 namespace menu {
 
 Gui::Gui()
-	: fade(9)
+	: fade(9), firstDraw(true)
 {
 	menuLogo = new Logo();
 	menuLogo->setLocation(570.0, 70.0, -150.0);
@@ -83,7 +83,10 @@ void Gui::draw()
 	if(padAutoAssign) auto_assign_controllers(); //for gc_input
 	//Update time??
 	//Get graphics framework and pass to Frame draw fns?
-	gfx->drawInit();
+	if (firstDraw) {
+		gfx->drawInit();
+		firstDraw = false;
+	}
 	drawBackground();
 	FrameList::const_iterator iteration;
 	for (iteration = frameList.begin(); iteration != frameList.end(); iteration++)
