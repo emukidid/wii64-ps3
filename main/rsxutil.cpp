@@ -6,14 +6,30 @@
 #include <ppu-types.h>
 
 #include <rsx/rsx.h>
+#if __has_include(<sysutil/video_out.h>)
+#include <sysutil/video_out.h>
+#else
+// Compatibility for non PS3Aqua PSL1GHT
 #include <sysutil/video.h>
+#define videoOutState videoState
+#define videoOutResolution videoResolution
+#define videoOutConfiguration videoConfiguration
+
+#define videoOutGetState videoGetState
+#define videoOutGetResolution videoGetResolution
+#define videoOutConfigure videoConfigure
+
+#define VIDEO_OUT_BUFFER_FORMAT_XRGB VIDEO_BUFFER_FORMAT_XRGB
+#endif
 
 #include "rsxutil.h"
 
 #define GCM_LABEL_INDEX		255
 
-videoResolution res;
+videoOutResolution res;
 gcmContextData *context = NULL;
+u32 *initialCommandBuffer;
+u32 commandBufferSize;
 
 u32 curr_fb = 0;
 u32 first_fb = 1;
@@ -57,8 +73,8 @@ void setRenderTarget(u32 index)
 {
 	gcmSurface sf;
 
-	sf.colorFormat		= GCM_TF_COLOR_X8R8G8B8;
-	sf.colorTarget		= GCM_TF_TARGET_0;
+	sf.colorFormat		= GCM_SURFACE_X8R8G8B8;
+	sf.colorTarget		= GCM_SURFACE_TARGET_0;
 	sf.colorLocation[0]	= GCM_LOCATION_RSX;
 	sf.colorOffset[0]	= color_offset[index];
 	sf.colorPitch[0]	= color_pitch;
@@ -73,13 +89,13 @@ void setRenderTarget(u32 index)
 	sf.colorPitch[2]	= 64;
 	sf.colorPitch[3]	= 64;
 
-	sf.depthFormat		= GCM_TF_ZETA_Z16;
+	sf.depthFormat		= GCM_SURFACE_ZETA_Z24S8;
 	sf.depthLocation	= GCM_LOCATION_RSX;
 	sf.depthOffset		= depth_offset;
 	sf.depthPitch		= depth_pitch;
 
-	sf.type				= GCM_TF_TYPE_LINEAR;
-	sf.antiAlias		= GCM_TF_CENTER_1;
+	sf.type				= GCM_SURFACE_TYPE_LINEAR;
+	sf.antiAlias		= GCM_SURFACE_CENTER_1;
 
 	sf.width			= display_width;
 	sf.height			= display_height;
@@ -89,26 +105,53 @@ void setRenderTarget(u32 index)
 	rsxSetSurface(context,&sf);
 }
 
+void waitflip()
+{
+	while(gcmGetFlipStatus()!=0)
+		usleep(200);
+	gcmResetFlipStatus();
+}
+
+// Fixes hangs with GCC15
+// Thanks to kd-11 for telling me how to fix the issue!
+static void resetCommandBuffer()
+{
+	rsxFinish(context, 1);
+	u32 startoffs;
+	rsxAddressToOffset(initialCommandBuffer, &startoffs);
+	rsxSetJumpCommand(context, startoffs);
+
+	gcmControlRegister volatile *ctrl = gcmGetControlRegister();
+	ctrl->put = startoffs;
+	while (ctrl->get != startoffs) usleep(30);
+	
+	context->current = initialCommandBuffer;
+	context->begin   = initialCommandBuffer;
+	context->end     = context->begin + commandBufferSize;
+}
+
 void init_screen(void *host_addr,u32 size)
 {
-	context = rsxInit(CB_SIZE,size,host_addr);
+	rsxInit(&context,CB_SIZE,size,host_addr);
 
-	videoState state;
-	videoGetState(0,0,&state);
+	initialCommandBuffer = context->current;
+	commandBufferSize = size;
+	videoOutState state;
+	videoOutGetState(0,0,&state);
 
-	videoGetResolution(state.displayMode.resolution,&res);
+	videoOutGetResolution(state.displayMode.resolution,&res);
 
-	videoConfiguration vconfig;
-	memset(&vconfig,0,sizeof(videoConfiguration));
+	videoOutConfiguration vconfig;
+	memset(&vconfig,0,sizeof(videoOutConfiguration));
 
 	vconfig.resolution = state.displayMode.resolution;
-	vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
+	vconfig.format = VIDEO_OUT_BUFFER_FORMAT_XRGB;
 	vconfig.pitch = res.width*sizeof(u32);
 
 	waitRSXIdle();
 
-	videoConfigure(0,&vconfig,NULL,0);
-	videoGetState(0,0,&state);
+	videoOutConfigure(0,&vconfig,NULL,0);
+	videoOutGetState(0,0,&state);
 
 	gcmSetFlipMode(GCM_FLIP_VSYNC);
 
@@ -130,15 +173,9 @@ void init_screen(void *host_addr,u32 size)
 	rsxAddressToOffset(depth_buffer,&depth_offset);
 }
 
-void waitflip()
-{
-	while(gcmGetFlipStatus()!=0)
-		usleep(200);
-	gcmResetFlipStatus();
-}
-
 void flip()
 {
+	rsxFinish(context, 0);
 	if(!first_fb) waitflip();
 	else gcmResetFlipStatus();
 
@@ -148,6 +185,7 @@ void flip()
 	gcmSetWaitFlip(context);
 
 	curr_fb ^= 1;
+	resetCommandBuffer();
 	setRenderTarget(curr_fb);
 
 	first_fb = 0;
